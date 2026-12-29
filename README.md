@@ -22,6 +22,9 @@ A serverless, single-file web dashboard for monitoring live public California hi
 Because the app is a single static HTML file, you can run it locally with any static HTTP server:
 
 ```bash
-git clone [https://github.com/chuchainz/Live-traffic-cam.git](https://github.com/chuchainz/Live-traffic-cam.git)
+git clone https://github.com/chuchainz/Live-traffic-cam.git
 cd Live-traffic-cam
 python3 -m http.server 8000
+```
+
+Then open http://localhost:8000 in your browser.

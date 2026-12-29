@@ -274,7 +274,18 @@
     let activeModalCamera = null;
     let modalHls = null;
     const inlineHlsInstances = new Map();
-    let watchlist = JSON.parse(localStorage.getItem(WATCHLIST_KEY) || '[]');
+    let watchlist = loadWatchlist();
+    let loadRequestId = 0;
+
+    function loadWatchlist() {
+      try {
+        const saved = JSON.parse(localStorage.getItem(WATCHLIST_KEY) || '[]');
+        return Array.isArray(saved) ? saved.filter(c => c && c.id) : [];
+      } catch (err) {
+        console.warn('Ignoring unreadable saved watchlist:', err);
+        return [];
+      }
+    }
 
     // =========================================================
     // 2. MAPLIBRE GL JS + OPENFREEMAP INITIALIZATION
@@ -469,7 +480,8 @@
     }
 
     async function fetchDistrict(code) {
-      const url = `https://cwwp2.dot.ca.gov/data/d${code}/cctv/cctvStatusD${code}.json`;
+      // Caltrans zero-pads the district in the filename but not in the folder
+      const url = `https://cwwp2.dot.ca.gov/data/d${Number(code)}/cctv/cctvStatusD${code}.json`;
       const res = await fetch(url);
       if (!res.ok) throw new Error(`HTTP ${res.status} for District ${code}`);
       const json = await res.json();
@@ -477,6 +489,7 @@
     }
 
     async function loadCameras(districtSelection) {
+      const requestId = ++loadRequestId;
       clearInlineHls();
       showBanner('info', `Fetching live Caltrans CWWP2 feed for ${DISTRICTS[districtSelection].name}...`);
       document.getElementById('cameraGrid').innerHTML = `
@@ -489,6 +502,8 @@
         if (districtSelection === 'ALL') {
           const codes = ['12', '07', '08', '11', '04', '03'];
           const results = await Promise.allSettled(codes.map(fetchDistrict));
+          if (requestId !== loadRequestId) return; // a newer load has started
+          if (results.every(r => r.status === 'rejected')) throw results[0].reason;
           allCameras = results
             .filter(r => r.status === 'fulfilled')
             .flatMap(r => r.value);
@@ -500,7 +515,9 @@
             hideBanner();
           }
         } else {
-          allCameras = await fetchDistrict(districtSelection);
+          const cameras = await fetchDistrict(districtSelection);
+          if (requestId !== loadRequestId) return; // a newer load has started
+          allCameras = cameras;
           hideBanner();
         }
 
@@ -510,7 +527,12 @@
         const target = DISTRICTS[districtSelection];
         map.flyTo({ center: target.center, zoom: target.zoom, duration: 900 });
       } catch (err) {
+        if (requestId !== loadRequestId) return;
         console.error(err);
+        // Don't leave the previous district's cameras on the map
+        allCameras = [];
+        populateRouteDropdown(allCameras);
+        applyFilters();
         showBanner('error', `Failed to load Caltrans feed (${err.message}). If opening from file://, try serving via a local HTTP server.`);
         document.getElementById('cameraGrid').innerHTML = `
           <div class="col-span-full py-12 text-center text-rose-400 text-sm">
@@ -593,13 +615,14 @@
       const ts = Date.now();
       grid.innerHTML = slice.map(cam => {
         const pinned = isPinned(cam.id);
-        const snapSrc = cam.snapshotUrl ? `${cam.snapshotUrl}?t=${ts}` : '';
+        const snapSrc = cam.snapshotUrl ? withTimestamp(cam.snapshotUrl, ts) : '';
         return `
           <article class="bg-slate-900/90 border border-slate-800 hover:border-slate-700 rounded-xl overflow-hidden flex flex-col transition">
             <div class="relative aspect-video bg-slate-950 overflow-hidden group">
               <img
                 id="img-${cam.id}"
                 src="${escapeHtml(snapSrc)}"
+                data-snapshot="${escapeHtml(cam.snapshotUrl)}"
                 loading="lazy"
                 alt="${escapeHtml(cam.name)}"
                 class="w-full h-full object-cover cursor-pointer"
@@ -619,6 +642,7 @@
               </div>
 
               <button
+                data-pin-id="${cam.id}"
                 onclick="toggleWatchlistById('${cam.id}')"
                 title="Pin to Watchlist"
                 class="absolute top-2 right-2 w-7 h-7 rounded-lg bg-slate-950/80 border border-slate-700 flex items-center justify-center text-xs ${pinned ? 'text-amber-400' : 'text-slate-400 hover:text-white'}"
@@ -650,6 +674,39 @@
       }).join('');
     }
 
+    // Attach a live stream to a <video>; returns the Hls instance (null when played natively).
+    // onFail runs when the stream cannot be played.
+    function startHls(video, url, config, onFail) {
+      if (Hls.isSupported()) {
+        const hls = new Hls(config);
+        hls.on(Hls.Events.ERROR, (_event, data) => { if (data.fatal) onFail(); });
+        hls.loadSource(url);
+        hls.attachMedia(video);
+        return hls;
+      }
+      if (video.canPlayType('application/vnd.apple.mpegurl')) {
+        video.onerror = onFail;
+        video.src = url;
+      } else {
+        onFail();
+      }
+      return null;
+    }
+
+    function stopInlineHls(camId, label) {
+      const vid = document.getElementById(`vid-${camId}`);
+      if (inlineHlsInstances.has(camId)) {
+        inlineHlsInstances.get(camId).destroy();
+        inlineHlsInstances.delete(camId);
+      }
+      vid.onerror = null;
+      vid.pause();
+      vid.removeAttribute('src');
+      vid.classList.add('hidden');
+      document.getElementById(`img-${camId}`).classList.remove('hidden');
+      document.getElementById(`playbtn-${camId}`).textContent = label;
+    }
+
     // Inline HLS player toggle on cards
     window.toggleInlineHls = function(camId) {
       const cam = allCameras.find(c => c.id === camId);
@@ -660,15 +717,7 @@
       const btn = document.getElementById(`playbtn-${camId}`);
 
       if (inlineHlsInstances.has(camId) || !vid.classList.contains('hidden')) {
-        if (inlineHlsInstances.has(camId)) {
-          inlineHlsInstances.get(camId).destroy();
-          inlineHlsInstances.delete(camId);
-        }
-        vid.pause();
-        vid.removeAttribute('src');
-        vid.classList.add('hidden');
-        img.classList.remove('hidden');
-        btn.textContent = '▶ Play Live';
+        stopInlineHls(camId, '▶ Play Live');
         return;
       }
 
@@ -676,14 +725,8 @@
       vid.classList.remove('hidden');
       btn.textContent = '■ Stop Live';
 
-      if (Hls.isSupported()) {
-        const hls = new Hls({ maxBufferLength: 10 });
-        hls.loadSource(cam.hlsUrl);
-        hls.attachMedia(vid);
-        inlineHlsInstances.set(camId, hls);
-      } else if (vid.canPlayType('application/vnd.apple.mpegurl')) {
-        vid.src = cam.hlsUrl;
-      }
+      const hls = startHls(vid, cam.hlsUrl, { maxBufferLength: 10 }, () => stopInlineHls(camId, '⚠ Offline — Retry'));
+      if (hls) inlineHlsInstances.set(camId, hls);
     };
 
     // Auto-refresh visible JPEG snapshots every 30 seconds
@@ -691,10 +734,13 @@
       const ts = Date.now();
       document.querySelectorAll('#cameraGrid img[id^="img-"]').forEach(img => {
         if (!img.classList.contains('hidden') && img.src.startsWith('http')) {
-          const base = img.src.split('?')[0];
-          img.src = `${base}?t=${ts}`;
+          img.src = withTimestamp(img.dataset.snapshot, ts);
         }
       });
+      const modalImg = document.getElementById('modalImage');
+      if (activeModalCamera?.snapshotUrl && !modalImg.classList.contains('hidden')) {
+        modalImg.src = withTimestamp(activeModalCamera.snapshotUrl, ts);
+      }
     }, 30000);
 
     // =========================================================
@@ -735,24 +781,27 @@
         badge.textContent = '● LIVE HLS STREAM';
         badge.className = 'absolute top-3 left-3 text-[11px] font-bold px-2.5 py-1 rounded bg-slate-950/80 border border-emerald-500/40 text-emerald-400';
 
-        if (Hls.isSupported()) {
-          modalHls = new Hls();
-          modalHls.loadSource(cam.hlsUrl);
-          modalHls.attachMedia(video);
-        } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
-          video.src = cam.hlsUrl;
-        }
+        modalHls = startHls(video, cam.hlsUrl, {}, () => {
+          destroyModalHls();
+          showModalSnapshot(cam, cam.snapshotUrl ? '● STREAM OFFLINE — SHOWING SNAPSHOT' : '● STREAM UNAVAILABLE');
+        });
       } else {
-        video.classList.add('hidden');
-        img.classList.remove('hidden');
-        img.src = cam.snapshotUrl ? `${cam.snapshotUrl}?t=${Date.now()}` : '';
-        badge.textContent = '● SNAPSHOT FEED';
-        badge.className = 'absolute top-3 left-3 text-[11px] font-bold px-2.5 py-1 rounded bg-slate-950/80 border border-sky-500/40 text-sky-400';
+        showModalSnapshot(cam, '● SNAPSHOT FEED');
       }
 
       const modal = document.getElementById('theaterModal');
       modal.classList.remove('hidden');
       modal.classList.add('flex');
+    }
+
+    function showModalSnapshot(cam, label) {
+      const img = document.getElementById('modalImage');
+      const badge = document.getElementById('modalStreamBadge');
+      document.getElementById('modalVideo').classList.add('hidden');
+      img.classList.toggle('hidden', !cam.snapshotUrl);
+      if (cam.snapshotUrl) img.src = withTimestamp(cam.snapshotUrl, Date.now());
+      badge.textContent = label;
+      badge.className = 'absolute top-3 left-3 text-[11px] font-bold px-2.5 py-1 rounded bg-slate-950/80 border border-sky-500/40 text-sky-400';
     }
 
     function destroyModalHls() {
@@ -761,6 +810,7 @@
         modalHls = null;
       }
       const video = document.getElementById('modalVideo');
+      video.onerror = null;
       video.pause();
       video.removeAttribute('src');
     }
@@ -783,8 +833,18 @@
     function saveWatchlist() {
       localStorage.setItem(WATCHLIST_KEY, JSON.stringify(watchlist));
       renderWatchlist();
-      renderCameraGrid();
+      updateGridPins();
       if (activeModalCamera) updateModalWatchlistBtn();
+    }
+
+    // Update stars in place: re-rendering the grid would stop any playing streams
+    function updateGridPins() {
+      document.querySelectorAll('#cameraGrid [data-pin-id]').forEach(btn => {
+        const pinned = isPinned(btn.dataset.pinId);
+        btn.classList.toggle('text-amber-400', pinned);
+        btn.classList.toggle('text-slate-400', !pinned);
+        btn.classList.toggle('hover:text-white', !pinned);
+      });
     }
 
     window.toggleWatchlistById = function(camId) {
@@ -831,6 +891,11 @@
       }[s]));
     }
 
+    // Cache-busting parameter that respects an existing query string
+    function withTimestamp(url, ts) {
+      return `${url}${url.includes('?') ? '&' : '?'}t=${ts}`;
+    }
+
     function showBanner(type, text) {
       const el = document.getElementById('statusBanner');
       const styles = {
@@ -866,7 +931,8 @@
         const key = btn.dataset.style;
         if (key === currentStyleKey) return;
         currentStyleKey = key;
-        map.setStyle(MAP_STYLES[key]);
+        // Full reload: a diffed update drops our layers without firing 'style.load'
+        map.setStyle(MAP_STYLES[key], { diff: false });
         document.querySelectorAll('.style-btn').forEach(b => {
           b.className = b.dataset.style === key
             ? 'style-btn px-2.5 py-1 rounded font-semibold bg-cyan-600 text-white'
