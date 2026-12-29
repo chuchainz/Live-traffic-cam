@@ -2,7 +2,7 @@
 
 A serverless, single-file web dashboard for monitoring live public California highway traffic cameras. Built with **MapLibre GL JS**, **OpenFreeMap** vector tiles, **HLS.js**, and **Caltrans CWWP2** public CCTV feeds—no API keys, backend, or build step required.
 
-🔗 **Live Demo:** https://chuchainz.github.io/Live-traffic-cam/ *(enable via Settings → Pages → Deploy from `main`)*
+🔗 **Live Demo:** https://chuchainz.github.io/Live-traffic-cam/
 
 ## Features
 - **Live Caltrans CWWP2 Integration:** Pulls real-time camera locations, live `.m3u8` HLS video streams, and auto-refreshing `.jpg` snapshots directly from Caltrans district endpoints (Districts 3, 4, 7, 8, 11, and 12), plus an **All 6 Districts** concurrent high-volume mode.
