@@ -1,0 +1,933 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>TrafficVision Command — Live Caltrans CCTV + OpenFreeMap Vector</title>
+
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+
+  <!-- MapLibre GL JS v4.7.1 -->
+  <link href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css" rel="stylesheet" />
+  <script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
+
+  <!-- HLS.js for live .m3u8 streams -->
+  <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.15/dist/hls.min.js"></script>
+
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      background-color: #090d16;
+      color: #e2e8f0;
+      font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    ::-webkit-scrollbar { width: 8px; height: 8px; }
+    ::-webkit-scrollbar-track { background: #0f172a; }
+    ::-webkit-scrollbar-thumb { background: #334155; border-radius: 4px; }
+    ::-webkit-scrollbar-thumb:hover { background: #475569; }
+    .maplibregl-popup-content {
+      background: #0f172a !important;
+      color: #e2e8f0 !important;
+      border: 1px solid #334155 !important;
+      border-radius: 10px !important;
+      padding: 10px 12px !important;
+      box-shadow: 0 10px 25px rgba(0, 0, 0, 0.6) !important;
+    }
+    .maplibregl-popup-tip { border-top-color: #0f172a !important; }
+    .maplibregl-ctrl-group {
+      background: #0f172a !important;
+      border: 1px solid #334155 !important;
+    }
+    .maplibregl-ctrl-group button { filter: invert(0.85); }
+    .pulse-dot {
+      animation: pulseDot 1.8s infinite ease-in-out;
+    }
+    @keyframes pulseDot {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.4; transform: scale(0.85); }
+    }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col overflow-x-hidden">
+
+  <!-- Top Command Bar -->
+  <header class="sticky top-0 z-30 bg-slate-950/90 backdrop-blur border-b border-slate-800 px-4 py-3">
+    <div class="max-w-[1600px] mx-auto flex flex-wrap items-center justify-between gap-3">
+      <div class="flex items-center gap-3">
+        <div class="w-9 h-9 rounded-lg bg-cyan-500/15 border border-cyan-400/40 flex items-center justify-center text-cyan-400 font-bold text-lg">
+          TV
+        </div>
+        <div>
+          <div class="flex items-center gap-2">
+            <h1 class="text-base font-bold tracking-tight text-white">TrafficVision Command</h1>
+            <span class="inline-flex items-center gap-1.5 text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+              <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 pulse-dot"></span>
+              LIVE CALTRANS CWWP2
+            </span>
+          </div>
+          <p class="text-xs text-slate-400">OpenFreeMap WebGL Vector Tiles &bull; Native GPU Clustering &bull; Direct DOT HLS/Snapshot Feeds</p>
+        </div>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2">
+        <select id="districtSelect" class="bg-slate-900 border border-slate-700 text-slate-100 text-xs font-medium rounded-lg px-3 py-2 focus:outline-none focus:border-cyan-400">
+          <option value="12" selected>District 12 — Orange County</option>
+          <option value="07">District 7 — Los Angeles / Ventura</option>
+          <option value="08">District 8 — San Bernardino / Riverside</option>
+          <option value="11">District 11 — San Diego / Imperial</option>
+          <option value="04">District 4 — SF Bay Area</option>
+          <option value="03">District 3 — Sacramento / Tahoe</option>
+          <option value="ALL">⚡ All 6 Districts (High-Volume Test)</option>
+        </select>
+
+        <button id="refreshBtn" class="px-3 py-2 text-xs font-semibold rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition">
+          ↻ Refresh
+        </button>
+
+        <button id="customUrlBtn" class="px-3 py-2 text-xs font-semibold rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-cyan-500/30 transition">
+          + Custom Feed
+        </button>
+
+        <button id="watchlistToggleBtn" class="px-3 py-2 text-xs font-semibold rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white transition flex items-center gap-1.5">
+          ★ Watchlist <span id="watchlistCount" class="bg-slate-950/60 px-1.5 py-0.5 rounded text-[11px]">0</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Layout -->
+  <main class="flex-1 max-w-[1600px] w-full mx-auto p-4 flex flex-col gap-4">
+
+    <!-- Status / Error Banner -->
+    <div id="statusBanner" class="hidden rounded-lg border px-4 py-2.5 text-xs flex items-center justify-between gap-3"></div>
+
+    <!-- Interactive Vector Map Section -->
+    <section class="relative rounded-xl overflow-hidden border border-slate-800 bg-slate-950 h-[440px] shadow-2xl">
+      <div id="map" class="w-full h-full"></div>
+
+      <!-- Floating Top-Left Stats & Legend -->
+      <div class="absolute top-3 left-3 z-10 bg-slate-950/85 backdrop-blur border border-slate-800 rounded-lg px-3 py-2 text-xs flex flex-wrap items-center gap-3 pointer-events-auto">
+        <div>
+          <span class="text-slate-400">Visible:</span>
+          <strong id="statTotal" class="text-white ml-1">0</strong>
+        </div>
+        <div class="flex items-center gap-1.5">
+          <span class="w-2.5 h-2.5 rounded-full bg-emerald-400 inline-block"></span>
+          <span class="text-slate-300">HLS Video: <strong id="statHls" class="text-white">0</strong></span>
+        </div>
+        <div class="flex items-center gap-1.5">
+          <span class="w-2.5 h-2.5 rounded-full bg-sky-400 inline-block"></span>
+          <span class="text-slate-300">Snapshot: <strong id="statSnap" class="text-white">0</strong></span>
+        </div>
+      </div>
+
+      <!-- Floating Top-Right Vector Style Switcher & 3D Tilt -->
+      <div class="absolute top-3 right-12 z-10 flex items-center gap-1.5 bg-slate-950/85 backdrop-blur border border-slate-800 rounded-lg p-1 text-[11px]">
+        <button data-style="dark" class="style-btn px-2.5 py-1 rounded font-semibold bg-cyan-600 text-white">Dark</button>
+        <button data-style="fiord" class="style-btn px-2.5 py-1 rounded font-semibold text-slate-300 hover:bg-slate-800">Fiord</button>
+        <button data-style="liberty" class="style-btn px-2.5 py-1 rounded font-semibold text-slate-300 hover:bg-slate-800">Liberty</button>
+        <button data-style="positron" class="style-btn px-2.5 py-1 rounded font-semibold text-slate-300 hover:bg-slate-800">Positron</button>
+        <div class="w-px h-4 bg-slate-700 mx-0.5"></div>
+        <button id="tiltBtn" class="px-2.5 py-1 rounded font-semibold text-slate-300 hover:bg-slate-800">3D Tilt</button>
+      </div>
+    </section>
+
+    <!-- Filter & Search Controls -->
+    <section class="bg-slate-900/70 border border-slate-800 rounded-xl p-3 flex flex-wrap items-center justify-between gap-3">
+      <div class="flex flex-wrap items-center gap-2.5 flex-1">
+        <input
+          id="searchInput"
+          type="text"
+          placeholder="Search street, exit, highway, or city..."
+          class="bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-100 placeholder-slate-500 w-full sm:w-64 focus:outline-none focus:border-cyan-400"
+        />
+
+        <select id="routeSelect" class="bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-100 focus:outline-none focus:border-cyan-400">
+          <option value="">All Highways / Routes</option>
+        </select>
+
+        <label class="inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer select-none bg-slate-950 border border-slate-700 rounded-lg px-3 py-2">
+          <input id="hlsOnlyCheck" type="checkbox" class="accent-emerald-400 rounded" />
+          <span>Live HLS Video Only</span>
+        </label>
+      </div>
+
+      <div class="flex items-center gap-3 text-xs text-slate-400">
+        <span id="pageInfo">Page 1 of 1</span>
+        <div class="flex items-center gap-1">
+          <button id="prevPageBtn" class="px-2.5 py-1.5 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 border border-slate-700">Prev</button>
+          <button id="nextPageBtn" class="px-2.5 py-1.5 rounded bg-slate-800 hover:bg-slate-700 disabled:opacity-40 text-slate-200 border border-slate-700">Next</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Camera Grid -->
+    <section id="cameraGrid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 min-h-[260px]">
+      <!-- Cards injected dynamically -->
+    </section>
+  </main>
+
+  <!-- Theater Modal -->
+  <div id="theaterModal" class="fixed inset-0 z-50 hidden bg-black/80 backdrop-blur-sm items-center justify-center p-4">
+    <div class="bg-slate-950 border border-slate-800 rounded-2xl max-w-4xl w-full overflow-hidden shadow-2xl flex flex-col">
+      <div class="px-4 py-3 border-b border-slate-800 flex items-center justify-between gap-3">
+        <div>
+          <div class="flex items-center gap-2">
+            <span id="modalRouteBadge" class="text-[11px] font-bold px-2 py-0.5 rounded bg-cyan-500/20 text-cyan-300 border border-cyan-500/30">I-5</span>
+            <h2 id="modalTitle" class="text-sm font-bold text-white">Camera Title</h2>
+          </div>
+          <p id="modalSubtitle" class="text-xs text-slate-400 mt-0.5"></p>
+        </div>
+        <button id="closeTheaterBtn" class="text-slate-400 hover:text-white text-xl leading-none px-2">&times;</button>
+      </div>
+
+      <div class="relative bg-black aspect-video w-full flex items-center justify-center">
+        <video id="modalVideo" class="hidden w-full h-full object-contain" controls autoplay muted playsinline></video>
+        <img id="modalImage" class="hidden w-full h-full object-contain" alt="Traffic camera feed" />
+        <div id="modalStreamBadge" class="absolute top-3 left-3 text-[11px] font-bold px-2.5 py-1 rounded bg-slate-950/80 border border-slate-700 text-emerald-400"></div>
+      </div>
+
+      <div class="px-4 py-3 bg-slate-900/80 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div class="flex flex-wrap items-center gap-2">
+          <button id="modalFlyBtn" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-cyan-300 border border-slate-700 font-semibold">
+            ⌖ Fly to on Map
+          </button>
+          <button id="modalWatchlistBtn" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 font-semibold">
+            ★ Pin to Watchlist
+          </button>
+          <a id="modalSnapshotLink" href="#" target="_blank" rel="noopener" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-semibold">
+            ↗ Open Raw Snapshot
+          </a>
+        </div>
+        <span id="modalCoords" class="text-slate-400 font-mono text-[11px]"></span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Custom Feed Inspector Modal -->
+  <div id="customModal" class="fixed inset-0 z-50 hidden bg-black/80 backdrop-blur-sm items-center justify-center p-4">
+    <div class="bg-slate-950 border border-slate-800 rounded-2xl max-w-lg w-full p-5 shadow-2xl">
+      <div class="flex items-center justify-between mb-3">
+        <h2 class="text-sm font-bold text-white">Test Custom HLS (.m3u8) or Snapshot (.jpg) URL</h2>
+        <button id="closeCustomBtn" class="text-slate-400 hover:text-white text-xl leading-none">&times;</button>
+      </div>
+      <p class="text-xs text-slate-400 mb-3">
+        Paste any public DOT stream or image URL to open it directly in the Theater player.
+      </p>
+      <input
+        id="customUrlInput"
+        type="url"
+        placeholder="https://example.gov/stream/playlist.m3u8 or image.jpg"
+        class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-cyan-400 mb-3"
+      />
+      <div class="flex justify-end gap-2">
+        <button id="cancelCustomBtn" class="px-3 py-1.5 text-xs rounded-lg bg-slate-800 text-slate-300 hover:bg-slate-700">Cancel</button>
+        <button id="launchCustomBtn" class="px-3 py-1.5 text-xs font-semibold rounded-lg bg-cyan-600 hover:bg-cyan-500 text-white">Launch Feed</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Watchlist Slide-Over Drawer -->
+  <aside id="watchlistDrawer" class="fixed top-0 right-0 z-40 h-full w-full max-w-sm bg-slate-950 border-l border-slate-800 shadow-2xl transform translate-x-full transition-transform duration-200 flex flex-col">
+    <div class="px-4 py-3.5 border-b border-slate-800 flex items-center justify-between">
+      <div>
+        <h2 class="text-sm font-bold text-white">Pinned Commute Watchlist</h2>
+        <p class="text-[11px] text-slate-400">Saved locally in your browser</p>
+      </div>
+      <button id="closeWatchlistBtn" class="text-slate-400 hover:text-white text-xl leading-none px-1">&times;</button>
+    </div>
+    <div id="watchlistItems" class="flex-1 overflow-y-auto p-3 flex flex-col gap-2.5">
+      <!-- Pinned cameras rendered here -->
+    </div>
+  </aside>
+
+  <script>
+    // =========================================================
+    // 1. CONFIGURATION & STATE
+    // =========================================================
+    const DISTRICTS = {
+      '12': { name: 'District 12 (Orange County)', center: [-117.8311, 33.7175], zoom: 10 },
+      '07': { name: 'District 7 (LA / Ventura)', center: [-118.2437, 34.0522], zoom: 9.5 },
+      '08': { name: 'District 8 (Inland Empire)', center: [-117.2898, 34.05], zoom: 9 },
+      '11': { name: 'District 11 (San Diego)', center: [-117.1611, 32.7157], zoom: 9.8 },
+      '04': { name: 'District 4 (SF Bay Area)', center: [-122.2711, 37.8044], zoom: 9.2 },
+      '03': { name: 'District 3 (Sacramento)', center: [-121.4944, 38.5816], zoom: 9 },
+      'ALL': { name: 'All 6 California Districts', center: [-119.5, 35.6], zoom: 5.5 }
+    };
+
+    const MAP_STYLES = {
+      dark: 'https://tiles.openfreemap.org/styles/dark',
+      fiord: 'https://tiles.openfreemap.org/styles/fiord',
+      liberty: 'https://tiles.openfreemap.org/styles/liberty',
+      positron: 'https://tiles.openfreemap.org/styles/positron'
+    };
+
+    const PAGE_SIZE = 24;
+    const WATCHLIST_KEY = 'trafficvision_watchlist_v1';
+
+    let allCameras = [];
+    let filteredCameras = [];
+    let currentPage = 1;
+    let currentStyleKey = 'dark';
+    let is3DTilt = false;
+    let activeModalCamera = null;
+    let modalHls = null;
+    const inlineHlsInstances = new Map();
+    let watchlist = JSON.parse(localStorage.getItem(WATCHLIST_KEY) || '[]');
+
+    // =========================================================
+    // 2. MAPLIBRE GL JS + OPENFREEMAP INITIALIZATION
+    // =========================================================
+    const map = new maplibregl.Map({
+      container: 'map',
+      style: MAP_STYLES.dark,
+      center: DISTRICTS['12'].center,
+      zoom: DISTRICTS['12'].zoom,
+      pitch: 0,
+      antialias: true
+    });
+
+    map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'top-right');
+
+    const popup = new maplibregl.Popup({ closeButton: false, closeOnClick: false, offset: 12 });
+
+    function buildGeoJson(cameras) {
+      return {
+        type: 'FeatureCollection',
+        features: cameras
+          .filter(c => Number.isFinite(c.lat) && Number.isFinite(c.lon))
+          .map(c => ({
+            type: 'Feature',
+            geometry: { type: 'Point', coordinates: [c.lon, c.lat] },
+            properties: {
+              id: c.id,
+              name: c.name,
+              route: c.route,
+              hasHls: c.hlsUrl ? 1 : 0
+            }
+          }))
+      };
+    }
+
+    function attachCameraLayers() {
+      if (map.getSource('cameras')) {
+        map.getSource('cameras').setData(buildGeoJson(filteredCameras));
+        return;
+      }
+
+      map.addSource('cameras', {
+        type: 'geojson',
+        data: buildGeoJson(filteredCameras),
+        cluster: true,
+        clusterMaxZoom: 12,
+        clusterRadius: 45
+      });
+
+      // Clustered circles
+      map.addLayer({
+        id: 'clusters',
+        type: 'circle',
+        source: 'cameras',
+        filter: ['has', 'point_count'],
+        paint: {
+          'circle-color': [
+            'step',
+            ['get', 'point_count'],
+            '#06b6d4', // cyan (< 25)
+            25, '#f59e0b', // amber (25 - 99)
+            100, '#f43f5e' // rose (100+)
+          ],
+          'circle-radius': [
+            'step',
+            ['get', 'point_count'],
+            16,
+            25, 21,
+            100, 27
+          ],
+          'circle-stroke-width': 2,
+          'circle-stroke-color': '#090d16',
+          'circle-opacity': 0.9
+        }
+      });
+
+      // Cluster count labels
+      map.addLayer({
+        id: 'cluster-count',
+        type: 'symbol',
+        source: 'cameras',
+        filter: ['has', 'point_count'],
+        layout: {
+          'text-field': '{point_count_abbreviated}',
+          'text-size': 12,
+          'text-font': ['Noto Sans Bold']
+        },
+        paint: {
+          'text-color': '#090d16'
+        }
+      });
+
+      // Unclustered individual camera dots
+      map.addLayer({
+        id: 'unclustered-point',
+        type: 'circle',
+        source: 'cameras',
+        filter: ['!', ['has', 'point_count']],
+        paint: {
+          'circle-color': [
+            'case',
+            ['==', ['get', 'hasHls'], 1],
+            '#34d399', // emerald for live HLS
+            '#38bdf8'  // sky blue for snapshot
+          ],
+          'circle-radius': 6,
+          'circle-stroke-width': 1.5,
+          'circle-stroke-color': '#090d16'
+        }
+      });
+    }
+
+    map.on('style.load', () => {
+      attachCameraLayers();
+    });
+
+    // Click cluster to zoom in
+    map.on('click', 'clusters', async (e) => {
+      const features = map.queryRenderedFeatures(e.point, { layers: ['clusters'] });
+      const clusterId = features[0].properties.cluster_id;
+      const zoom = await map.getSource('cameras').getClusterExpansionZoom(clusterId);
+      map.easeTo({ center: features[0].geometry.coordinates, zoom });
+    });
+
+    // Click individual camera to open Theater Modal
+    map.on('click', 'unclustered-point', (e) => {
+      const camId = e.features[0].properties.id;
+      const cam = allCameras.find(c => c.id === camId);
+      if (cam) openTheaterModal(cam);
+    });
+
+    // Hover tooltip on unclustered camera
+    map.on('mouseenter', 'unclustered-point', (e) => {
+      map.getCanvas().style.cursor = 'pointer';
+      const coords = e.features[0].geometry.coordinates.slice();
+      const { name, route, hasHls } = e.features[0].properties;
+      popup.setLngLat(coords).setHTML(`
+        <div class="text-xs">
+          <div class="font-bold text-white">${escapeHtml(route)} &bull; ${escapeHtml(name)}</div>
+          <div class="mt-1 ${hasHls ? 'text-emerald-400' : 'text-sky-400'} font-semibold">
+            ${hasHls ? '● Live HLS Stream Available' : '● Snapshot Feed'}
+          </div>
+        </div>
+      `).addTo(map);
+    });
+
+    map.on('mouseleave', 'unclustered-point', () => {
+      map.getCanvas().style.cursor = '';
+      popup.remove();
+    });
+
+    map.on('mouseenter', 'clusters', () => { map.getCanvas().style.cursor = 'pointer'; });
+    map.on('mouseleave', 'clusters', () => { map.getCanvas().style.cursor = ''; });
+
+    // =========================================================
+    // 3. CALTRANS CWWP2 DATA FETCHING
+    // =========================================================
+    function parseCaltransPayload(json, districtCode) {
+      const items = json?.data || [];
+      return items
+        .map((entry, idx) => {
+          const c = entry.cctv;
+          if (!c || c.inService === 'false') return null;
+
+          const loc = c.location || {};
+          const img = c.imageData || {};
+          const lat = parseFloat(loc.latitude);
+          const lon = parseFloat(loc.longitude);
+          const snapUrl = img.static?.currentImageURL || '';
+          const hlsUrl = (img.streamingVideoURL && img.streamingVideoURL !== 'Not Reported')
+            ? img.streamingVideoURL.trim()
+            : '';
+
+          if (!snapUrl && !hlsUrl) return null;
+
+          return {
+            id: `D${districtCode}-${c.index || idx}`,
+            district: districtCode,
+            name: loc.locationName || 'Unnamed Camera',
+            route: loc.route || 'HWY',
+            direction: loc.direction || '',
+            county: loc.county || '',
+            nearbyPlace: loc.nearbyPlace || '',
+            lat,
+            lon,
+            snapshotUrl: snapUrl,
+            hlsUrl,
+            updateFreq: img.static?.currentImageUpdateFrequency || '1'
+          };
+        })
+        .filter(Boolean);
+    }
+
+    async function fetchDistrict(code) {
+      const url = `https://cwwp2.dot.ca.gov/data/d${code}/cctv/cctvStatusD${code}.json`;
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(`HTTP ${res.status} for District ${code}`);
+      const json = await res.json();
+      return parseCaltransPayload(json, code);
+    }
+
+    async function loadCameras(districtSelection) {
+      clearInlineHls();
+      showBanner('info', `Fetching live Caltrans CWWP2 feed for ${DISTRICTS[districtSelection].name}...`);
+      document.getElementById('cameraGrid').innerHTML = `
+        <div class="col-span-full py-16 text-center text-slate-400 text-sm">
+          Loading live traffic cameras from cwwp2.dot.ca.gov...
+        </div>
+      `;
+
+      try {
+        if (districtSelection === 'ALL') {
+          const codes = ['12', '07', '08', '11', '04', '03'];
+          const results = await Promise.allSettled(codes.map(fetchDistrict));
+          allCameras = results
+            .filter(r => r.status === 'fulfilled')
+            .flatMap(r => r.value);
+
+          const failed = results.filter(r => r.status === 'rejected').length;
+          if (failed > 0) {
+            showBanner('warn', `Loaded ${allCameras.length} cameras (${failed} district feed(s) failed to respond).`);
+          } else {
+            hideBanner();
+          }
+        } else {
+          allCameras = await fetchDistrict(districtSelection);
+          hideBanner();
+        }
+
+        populateRouteDropdown(allCameras);
+        applyFilters();
+
+        const target = DISTRICTS[districtSelection];
+        map.flyTo({ center: target.center, zoom: target.zoom, duration: 900 });
+      } catch (err) {
+        console.error(err);
+        showBanner('error', `Failed to load Caltrans feed (${err.message}). If opening from file://, try serving via a local HTTP server.`);
+        document.getElementById('cameraGrid').innerHTML = `
+          <div class="col-span-full py-12 text-center text-rose-400 text-sm">
+            Could not fetch live Caltrans JSON. Check your network or click "+ Custom Feed" to test a direct URL.
+          </div>
+        `;
+      }
+    }
+
+    // =========================================================
+    // 4. FILTERING, PAGINATION & GRID RENDERING
+    // =========================================================
+    function populateRouteDropdown(cameras) {
+      const routeSelect = document.getElementById('routeSelect');
+      const prevVal = routeSelect.value;
+      const routes = [...new Set(cameras.map(c => c.route).filter(Boolean))].sort((a, b) =>
+        a.localeCompare(b, undefined, { numeric: true })
+      );
+      routeSelect.innerHTML = '<option value="">All Highways / Routes</option>' +
+        routes.map(r => `<option value="${escapeHtml(r)}">${escapeHtml(r)}</option>`).join('');
+      if (routes.includes(prevVal)) routeSelect.value = prevVal;
+    }
+
+    function applyFilters() {
+      const q = document.getElementById('searchInput').value.trim().toLowerCase();
+      const route = document.getElementById('routeSelect').value;
+      const hlsOnly = document.getElementById('hlsOnlyCheck').checked;
+
+      filteredCameras = allCameras.filter(c => {
+        if (route && c.route !== route) return false;
+        if (hlsOnly && !c.hlsUrl) return false;
+        if (q) {
+          const hay = `${c.name} ${c.route} ${c.nearbyPlace} ${c.county}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+
+      currentPage = 1;
+      updateStats();
+      updateMapSource();
+      renderCameraGrid();
+    }
+
+    function updateStats() {
+      const hlsCount = filteredCameras.filter(c => Boolean(c.hlsUrl)).length;
+      document.getElementById('statTotal').textContent = filteredCameras.length.toLocaleString();
+      document.getElementById('statHls').textContent = hlsCount.toLocaleString();
+      document.getElementById('statSnap').textContent = (filteredCameras.length - hlsCount).toLocaleString();
+    }
+
+    function updateMapSource() {
+      const src = map.getSource('cameras');
+      if (src) src.setData(buildGeoJson(filteredCameras));
+    }
+
+    function clearInlineHls() {
+      for (const hls of inlineHlsInstances.values()) {
+        hls.destroy();
+      }
+      inlineHlsInstances.clear();
+    }
+
+    function renderCameraGrid() {
+      clearInlineHls();
+      const grid = document.getElementById('cameraGrid');
+      const totalPages = Math.max(1, Math.ceil(filteredCameras.length / PAGE_SIZE));
+      if (currentPage > totalPages) currentPage = totalPages;
+
+      document.getElementById('pageInfo').textContent = `Page ${currentPage} of ${totalPages}`;
+      document.getElementById('prevPageBtn').disabled = currentPage <= 1;
+      document.getElementById('nextPageBtn').disabled = currentPage >= totalPages;
+
+      const slice = filteredCameras.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
+      if (slice.length === 0) {
+        grid.innerHTML = `<div class="col-span-full py-12 text-center text-slate-400 text-sm">No cameras match your current filters.</div>`;
+        return;
+      }
+
+      const ts = Date.now();
+      grid.innerHTML = slice.map(cam => {
+        const pinned = isPinned(cam.id);
+        const snapSrc = cam.snapshotUrl ? `${cam.snapshotUrl}?t=${ts}` : '';
+        return `
+          <article class="bg-slate-900/90 border border-slate-800 hover:border-slate-700 rounded-xl overflow-hidden flex flex-col transition">
+            <div class="relative aspect-video bg-slate-950 overflow-hidden group">
+              <img
+                id="img-${cam.id}"
+                src="${escapeHtml(snapSrc)}"
+                loading="lazy"
+                alt="${escapeHtml(cam.name)}"
+                class="w-full h-full object-cover cursor-pointer"
+                onclick="openTheaterById('${cam.id}')"
+                onerror="this.src='data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 width=%22400%22 height=%22225%22><rect width=%22100%25%22 height=%22100%25%22 fill=%22%230f172a%22/><text x=%2250%25%22 y=%2250%25%22 fill=%22%2364748b%22 font-size=%2213%22 text-anchor=%22middle%22>Snapshot Unavailable</text></svg>'"
+              />
+              <video id="vid-${cam.id}" class="hidden w-full h-full object-cover" autoplay muted playsinline></video>
+
+              <div class="absolute top-2 left-2 flex items-center gap-1.5">
+                <span class="text-[10px] font-bold px-2 py-0.5 rounded bg-slate-950/85 text-cyan-300 border border-slate-700">
+                  ${escapeHtml(cam.route)} ${escapeHtml(cam.direction)}
+                </span>
+                ${cam.hlsUrl
+                  ? `<span class="text-[10px] font-bold px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">HLS</span>`
+                  : `<span class="text-[10px] font-bold px-2 py-0.5 rounded bg-sky-500/20 text-sky-300 border border-sky-500/40">JPG</span>`
+                }
+              </div>
+
+              <button
+                onclick="toggleWatchlistById('${cam.id}')"
+                title="Pin to Watchlist"
+                class="absolute top-2 right-2 w-7 h-7 rounded-lg bg-slate-950/80 border border-slate-700 flex items-center justify-center text-xs ${pinned ? 'text-amber-400' : 'text-slate-400 hover:text-white'}"
+              >★</button>
+            </div>
+
+            <div class="p-3 flex-1 flex flex-col justify-between gap-2">
+              <div>
+                <h3 class="text-xs font-semibold text-white line-clamp-2 cursor-pointer hover:text-cyan-300" onclick="openTheaterById('${cam.id}')">
+                  ${escapeHtml(cam.name)}
+                </h3>
+                <p class="text-[11px] text-slate-400 mt-0.5">
+                  D${cam.district} &bull; ${escapeHtml(cam.nearbyPlace || cam.county || 'California')}
+                </p>
+              </div>
+
+              <div class="flex items-center justify-between gap-2 pt-2 border-t border-slate-800/80">
+                ${cam.hlsUrl
+                  ? `<button id="playbtn-${cam.id}" onclick="toggleInlineHls('${cam.id}')" class="text-[11px] font-semibold px-2.5 py-1 rounded bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30">▶ Play Live</button>`
+                  : `<span class="text-[11px] text-slate-500">Auto-refresh 30s</span>`
+                }
+                <button onclick="openTheaterById('${cam.id}')" class="text-[11px] font-semibold text-cyan-400 hover:text-cyan-300">
+                  Expand ↗
+                </button>
+              </div>
+            </div>
+          </article>
+        `;
+      }).join('');
+    }
+
+    // Inline HLS player toggle on cards
+    window.toggleInlineHls = function(camId) {
+      const cam = allCameras.find(c => c.id === camId);
+      if (!cam || !cam.hlsUrl) return;
+
+      const img = document.getElementById(`img-${camId}`);
+      const vid = document.getElementById(`vid-${camId}`);
+      const btn = document.getElementById(`playbtn-${camId}`);
+
+      if (inlineHlsInstances.has(camId) || !vid.classList.contains('hidden')) {
+        if (inlineHlsInstances.has(camId)) {
+          inlineHlsInstances.get(camId).destroy();
+          inlineHlsInstances.delete(camId);
+        }
+        vid.pause();
+        vid.removeAttribute('src');
+        vid.classList.add('hidden');
+        img.classList.remove('hidden');
+        btn.textContent = '▶ Play Live';
+        return;
+      }
+
+      img.classList.add('hidden');
+      vid.classList.remove('hidden');
+      btn.textContent = '■ Stop Live';
+
+      if (Hls.isSupported()) {
+        const hls = new Hls({ maxBufferLength: 10 });
+        hls.loadSource(cam.hlsUrl);
+        hls.attachMedia(vid);
+        inlineHlsInstances.set(camId, hls);
+      } else if (vid.canPlayType('application/vnd.apple.mpegurl')) {
+        vid.src = cam.hlsUrl;
+      }
+    };
+
+    // Auto-refresh visible JPEG snapshots every 30 seconds
+    setInterval(() => {
+      const ts = Date.now();
+      document.querySelectorAll('#cameraGrid img[id^="img-"]').forEach(img => {
+        if (!img.classList.contains('hidden') && img.src.startsWith('http')) {
+          const base = img.src.split('?')[0];
+          img.src = `${base}?t=${ts}`;
+        }
+      });
+    }, 30000);
+
+    // =========================================================
+    // 5. THEATER MODAL & CUSTOM FEED TESTER
+    // =========================================================
+    window.openTheaterById = function(camId) {
+      const cam = allCameras.find(c => c.id === camId) || watchlist.find(c => c.id === camId);
+      if (cam) openTheaterModal(cam);
+    };
+
+    function openTheaterModal(cam) {
+      activeModalCamera = cam;
+      destroyModalHls();
+
+      document.getElementById('modalRouteBadge').textContent = `${cam.route || 'FEED'} ${cam.direction || ''}`.trim();
+      document.getElementById('modalTitle').textContent = cam.name;
+      document.getElementById('modalSubtitle').textContent = cam.district
+        ? `Caltrans District ${cam.district} • ${cam.nearbyPlace || cam.county || 'California'}`
+        : 'Custom External Traffic Feed';
+
+      const hasCoords = Number.isFinite(cam.lat) && Number.isFinite(cam.lon);
+      document.getElementById('modalCoords').textContent = hasCoords ? `${cam.lat.toFixed(4)}, ${cam.lon.toFixed(4)}` : 'No GPS coordinates';
+      document.getElementById('modalFlyBtn').classList.toggle('hidden', !hasCoords);
+
+      const snapLink = document.getElementById('modalSnapshotLink');
+      snapLink.href = cam.snapshotUrl || cam.hlsUrl || '#';
+      snapLink.classList.toggle('hidden', !cam.snapshotUrl);
+
+      updateModalWatchlistBtn();
+
+      const video = document.getElementById('modalVideo');
+      const img = document.getElementById('modalImage');
+      const badge = document.getElementById('modalStreamBadge');
+
+      if (cam.hlsUrl) {
+        img.classList.add('hidden');
+        video.classList.remove('hidden');
+        badge.textContent = '● LIVE HLS STREAM';
+        badge.className = 'absolute top-3 left-3 text-[11px] font-bold px-2.5 py-1 rounded bg-slate-950/80 border border-emerald-500/40 text-emerald-400';
+
+        if (Hls.isSupported()) {
+          modalHls = new Hls();
+          modalHls.loadSource(cam.hlsUrl);
+          modalHls.attachMedia(video);
+        } else if (video.canPlayType('application/vnd.apple.mpegurl')) {
+          video.src = cam.hlsUrl;
+        }
+      } else {
+        video.classList.add('hidden');
+        img.classList.remove('hidden');
+        img.src = cam.snapshotUrl ? `${cam.snapshotUrl}?t=${Date.now()}` : '';
+        badge.textContent = '● SNAPSHOT FEED';
+        badge.className = 'absolute top-3 left-3 text-[11px] font-bold px-2.5 py-1 rounded bg-slate-950/80 border border-sky-500/40 text-sky-400';
+      }
+
+      const modal = document.getElementById('theaterModal');
+      modal.classList.remove('hidden');
+      modal.classList.add('flex');
+    }
+
+    function destroyModalHls() {
+      if (modalHls) {
+        modalHls.destroy();
+        modalHls = null;
+      }
+      const video = document.getElementById('modalVideo');
+      video.pause();
+      video.removeAttribute('src');
+    }
+
+    function closeTheaterModal() {
+      destroyModalHls();
+      const modal = document.getElementById('theaterModal');
+      modal.classList.add('hidden');
+      modal.classList.remove('flex');
+      activeModalCamera = null;
+    }
+
+    // =========================================================
+    // 6. WATCHLIST (LOCALSTORAGE)
+    // =========================================================
+    function isPinned(id) {
+      return watchlist.some(c => c.id === id);
+    }
+
+    function saveWatchlist() {
+      localStorage.setItem(WATCHLIST_KEY, JSON.stringify(watchlist));
+      renderWatchlist();
+      renderCameraGrid();
+      if (activeModalCamera) updateModalWatchlistBtn();
+    }
+
+    window.toggleWatchlistById = function(camId) {
+      const exists = isPinned(camId);
+      if (exists) {
+        watchlist = watchlist.filter(c => c.id !== camId);
+      } else {
+        const cam = allCameras.find(c => c.id === camId) || activeModalCamera;
+        if (cam) watchlist.unshift(cam);
+      }
+      saveWatchlist();
+    };
+
+    function updateModalWatchlistBtn() {
+      const btn = document.getElementById('modalWatchlistBtn');
+      if (!activeModalCamera) return;
+      btn.textContent = isPinned(activeModalCamera.id) ? '★ Pinned in Watchlist' : '☆ Pin to Watchlist';
+    }
+
+    function renderWatchlist() {
+      document.getElementById('watchlistCount').textContent = watchlist.length;
+      const container = document.getElementById('watchlistItems');
+      if (watchlist.length === 0) {
+        container.innerHTML = `<p class="text-xs text-slate-500 text-center py-8">No pinned cameras yet. Click ★ on any camera to build your commute watchlist.</p>`;
+        return;
+      }
+      container.innerHTML = watchlist.map(cam => `
+        <div class="bg-slate-900 border border-slate-800 rounded-lg p-2.5 flex items-center justify-between gap-2">
+          <div class="min-w-0 cursor-pointer flex-1" onclick="openTheaterById('${cam.id}')">
+            <div class="text-xs font-semibold text-white truncate">${escapeHtml(cam.route)} &bull; ${escapeHtml(cam.name)}</div>
+            <div class="text-[11px] text-slate-400">${cam.hlsUrl ? 'Live HLS' : 'Snapshot'}</div>
+          </div>
+          <button onclick="toggleWatchlistById('${cam.id}')" class="text-xs text-rose-400 hover:text-rose-300 px-2 py-1">Remove</button>
+        </div>
+      `).join('');
+    }
+
+    // =========================================================
+    // 7. HELPERS & EVENT LISTENERS
+    // =========================================================
+    function escapeHtml(str) {
+      return String(str || '').replace(/[&<>"']/g, s => ({
+        '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+      }[s]));
+    }
+
+    function showBanner(type, text) {
+      const el = document.getElementById('statusBanner');
+      const styles = {
+        info: 'bg-cyan-500/10 border-cyan-500/30 text-cyan-300',
+        warn: 'bg-amber-500/10 border-amber-500/30 text-amber-300',
+        error: 'bg-rose-500/10 border-rose-500/30 text-rose-300'
+      };
+      el.className = `rounded-lg border px-4 py-2.5 text-xs flex items-center justify-between gap-3 ${styles[type] || styles.info}`;
+      el.textContent = text;
+      el.classList.remove('hidden');
+    }
+
+    function hideBanner() {
+      document.getElementById('statusBanner').classList.add('hidden');
+    }
+
+    // District & refresh controls
+    document.getElementById('districtSelect').addEventListener('change', (e) => loadCameras(e.target.value));
+    document.getElementById('refreshBtn').addEventListener('click', () => loadCameras(document.getElementById('districtSelect').value));
+
+    // Filter controls
+    document.getElementById('searchInput').addEventListener('input', applyFilters);
+    document.getElementById('routeSelect').addEventListener('change', applyFilters);
+    document.getElementById('hlsOnlyCheck').addEventListener('change', applyFilters);
+
+    // Pagination
+    document.getElementById('prevPageBtn').addEventListener('click', () => { if (currentPage > 1) { currentPage--; renderCameraGrid(); } });
+    document.getElementById('nextPageBtn').addEventListener('click', () => { currentPage++; renderCameraGrid(); });
+
+    // Vector style switcher
+    document.querySelectorAll('.style-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const key = btn.dataset.style;
+        if (key === currentStyleKey) return;
+        currentStyleKey = key;
+        map.setStyle(MAP_STYLES[key]);
+        document.querySelectorAll('.style-btn').forEach(b => {
+          b.className = b.dataset.style === key
+            ? 'style-btn px-2.5 py-1 rounded font-semibold bg-cyan-600 text-white'
+            : 'style-btn px-2.5 py-1 rounded font-semibold text-slate-300 hover:bg-slate-800';
+        });
+      });
+    });
+
+    // 3D Tilt toggle
+    document.getElementById('tiltBtn').addEventListener('click', (e) => {
+      is3DTilt = !is3DTilt;
+      map.easeTo({ pitch: is3DTilt ? 45 : 0, duration: 500 });
+      e.target.className = is3DTilt
+        ? 'px-2.5 py-1 rounded font-semibold bg-cyan-600 text-white'
+        : 'px-2.5 py-1 rounded font-semibold text-slate-300 hover:bg-slate-800';
+    });
+
+    // Theater modal controls
+    document.getElementById('closeTheaterBtn').addEventListener('click', closeTheaterModal);
+    document.getElementById('theaterModal').addEventListener('click', (e) => { if (e.target.id === 'theaterModal') closeTheaterModal(); });
+    document.getElementById('modalWatchlistBtn').addEventListener('click', () => { if (activeModalCamera) toggleWatchlistById(activeModalCamera.id); });
+    document.getElementById('modalFlyBtn').addEventListener('click', () => {
+      if (!activeModalCamera || !Number.isFinite(activeModalCamera.lat)) return;
+      const { lon, lat } = activeModalCamera;
+      closeTheaterModal();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      map.flyTo({ center: [lon, lat], zoom: 14.5, pitch: 45, duration: 1000 });
+    });
+
+    // Custom feed modal
+    const customModal = document.getElementById('customModal');
+    const closeCustom = () => { customModal.classList.add('hidden'); customModal.classList.remove('flex'); };
+    document.getElementById('customUrlBtn').addEventListener('click', () => {
+      customModal.classList.remove('hidden');
+      customModal.classList.add('flex');
+      document.getElementById('customUrlInput').focus();
+    });
+    document.getElementById('closeCustomBtn').addEventListener('click', closeCustom);
+    document.getElementById('cancelCustomBtn').addEventListener('click', closeCustom);
+    document.getElementById('launchCustomBtn').addEventListener('click', () => {
+      const url = document.getElementById('customUrlInput').value.trim();
+      if (!url) return;
+      closeCustom();
+      const isHls = url.toLowerCase().includes('.m3u8');
+      openTheaterModal({
+        id: `custom-${Date.now()}`,
+        name: url,
+        route: 'CUSTOM',
+        hlsUrl: isHls ? url : '',
+        snapshotUrl: isHls ? '' : url
+      });
+    });
+
+    // Watchlist drawer
+    const drawer = document.getElementById('watchlistDrawer');
+    document.getElementById('watchlistToggleBtn').addEventListener('click', () => drawer.classList.toggle('translate-x-full'));
+    document.getElementById('closeWatchlistBtn').addEventListener('click', () => drawer.classList.add('translate-x-full'));
+
+    // Boot
+    renderWatchlist();
+    loadCameras('12');
+  </script>
+</body>
+</html>

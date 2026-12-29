@@ -1,0 +1,20 @@
+# OS generated files
+.DS_Store
+.AppleDouble
+.LSOverride
+Thumbs.db
+
+# Editors & IDEs
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Logs
+*.log
+
+# Future-proofing (if you add a build step, proxy, or API keys later)
+.env
+.env.local
+node_modules/
+dist/
